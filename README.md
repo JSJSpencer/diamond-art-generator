@@ -2,6 +2,9 @@
 Generate Custom Diamond Art
 Diamond art pattern maker
 
+<img width="1440" height="900" alt="image" src="https://github.com/user-attachments/assets/8f092696-3f81-490e-9adf-d9c687fd9ae6" />
+
+
 Try it: jsjspencer.github.io/diamond-art-generator
 
 Features

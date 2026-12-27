@@ -19,6 +19,7 @@
 :root[data-theme="dark"]{color-scheme:dark}
 html{scroll-padding-top:env(safe-area-inset-top,0px);background:var(--bg)}
 *,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);font-size:16px;line-height:1.5;-webkit-font-smoothing:antialiased}
 button,input,select{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -250,6 +251,9 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
         <button id="mDmc" aria-pressed="true">DMC colors</button>
         <button id="mExact" aria-pressed="false">Photo colors</button>
       </div>
+      <label class="switch"><span>Simplify background</span><input type="checkbox" id="simp" role="switch" class="sw-in"><span class="track" aria-hidden="true"></span></label>
+      <div class="field" id="simpStr" hidden style="margin:10px 0 0"><div class="row"><label for="str" style="flex:1">Strength</label><output class="readout" id="strOut" for="str">50%</output></div><input type="range" id="str" min="10" max="100" step="5" value="50"></div>
+      <p class="sub" id="simpSub">Evens out soft shadows and merges near-identical shades, so more colors go to the detailed parts of your photo.</p>
       <label class="switch" id="ddRow"><span>Show Diamond Dotz codes</span><input type="checkbox" id="dd" role="switch" class="sw-in"><span class="track" aria-hidden="true"></span></label>
       <p class="sub" id="modeSub"></p>
     </section>
@@ -280,7 +284,7 @@ const lum=c=>0.299*c[0]+0.587*c[1]+0.114*c[2];
 const DD={}; /* DMC code -> Diamond Dotz code, filled from the conversion chart */
 const DMC=DMC_RAW.split(",").map(s=>{const[code,h]=s.split(":");const rgb=hex2rgb(h);return{code,rgb,lab:rgb2lab(...rgb)}});
 
-const S={ink:false,dd:false,img:null,iw:0,ih:0,name:"",crop:null,canvasAspect:0.75,wcm:30,d:2.5,cols:120,rows:160,k:20,mode:"dmc",clean:true,res:null,view:"crop",zoom:false,url:null};
+const S={simp:false,str:0.5,ink:false,dd:false,img:null,iw:0,ih:0,name:"",crop:null,canvasAspect:0.75,wcm:30,d:2.5,cols:120,rows:160,k:20,mode:"dmc",clean:true,res:null,view:"crop",zoom:false,url:null};
 let downloads=null,prevUrl=null,patUrl=null,patBlob=null,prevBlob=null;
 
 /* ---------- photo loading ---------- */
@@ -374,6 +378,8 @@ function updateModeUI(){const dmc=S.mode==="dmc";$("mDmc").setAttribute("aria-pr
   let t=dmc?"Matched to the nearest DMC code. Screen colors are approximate.":"Exact colors from your photo, listed by hex value.";
   if(dmc&&S.dd&&!Object.keys(DD).length)t+=" Diamond Dotz codes aren’t loaded yet, so they show as a dash.";$("modeSub").textContent=t}
 function setMode(m){S.mode=m;updateModeUI();schedule()}
+$("simp").onchange=e=>{S.simp=e.target.checked;$("simpStr").hidden=!S.simp;schedule()};
+$("str").oninput=e=>{S.str=+e.target.value/100;$("strOut").textContent=e.target.value+"%";schedule()};
 $("mDmc").onclick=()=>setMode("dmc");$("mExact").onclick=()=>setMode("exact");
 $("dd").onchange=e=>{S.dd=e.target.checked;updateModeUI();if(S.res){renderSheet();schedulePrint()}};
 
@@ -389,42 +395,69 @@ function sampleCrop(cols,rows){
   return ox.getImageData(0,0,cols,rows).data;
 }
 function rng(seed){return()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
-function kmeans(lab,n,k){
+function kmeans(lab,n,k,W){
   const R=rng(12345),step=Math.max(1,Math.floor(n/15000)),idx=[];for(let i=0;i<n;i+=step)idx.push(i);
-  const m=idx.length;k=Math.min(k,m);const C=new Float32Array(k*3),D=new Float32Array(m).fill(1e12);
+  const m=idx.length;k=Math.min(k,m);const C=new Float32Array(k*3),D=new Float32Array(m).fill(1e12),w=new Float32Array(m);
+  for(let j=0;j<m;j++)w[j]=W?W[idx[j]]:1;
   let first=idx[Math.floor(R()*m)];C.set([lab[first*3],lab[first*3+1],lab[first*3+2]],0);
-  for(let c=1;c<k;c++){let sum=0;for(let j=0;j<m;j++){const i=idx[j]*3,pc=(c-1)*3;const d=(lab[i]-C[pc])**2+(lab[i+1]-C[pc+1])**2+(lab[i+2]-C[pc+2])**2;if(d<D[j])D[j]=d;sum+=D[j]}
-    let r=R()*sum,pick=m-1;for(let j=0;j<m;j++){r-=D[j];if(r<=0){pick=j;break}}const i=idx[pick]*3;C[c*3]=lab[i];C[c*3+1]=lab[i+1];C[c*3+2]=lab[i+2]}
-  const A=new Int32Array(m),sz=new Int32Array(k);
+  for(let c=1;c<k;c++){let sum=0;for(let j=0;j<m;j++){const i=idx[j]*3,pc=(c-1)*3;const d=(lab[i]-C[pc])**2+(lab[i+1]-C[pc+1])**2+(lab[i+2]-C[pc+2])**2;if(d<D[j])D[j]=d;sum+=D[j]*w[j]}
+    let r=R()*sum,pick=m-1;for(let j=0;j<m;j++){r-=D[j]*w[j];if(r<=0){pick=j;break}}const i=idx[pick]*3;C[c*3]=lab[i];C[c*3+1]=lab[i+1];C[c*3+2]=lab[i+2]}
+  const sz=new Float64Array(k);
   for(let it=0;it<14;it++){const acc=new Float64Array(k*4);
-    for(let j=0;j<m;j++){const i=idx[j]*3;let b=0,bd=1e12;for(let c=0;c<k;c++){const d=(lab[i]-C[c*3])**2+(lab[i+1]-C[c*3+1])**2+(lab[i+2]-C[c*3+2])**2;if(d<bd){bd=d;b=c}}A[j]=b;acc[b*4]+=lab[i];acc[b*4+1]+=lab[i+1];acc[b*4+2]+=lab[i+2];acc[b*4+3]++}
+    for(let j=0;j<m;j++){const i=idx[j]*3;let b=0,bd=1e12;for(let c=0;c<k;c++){const d=(lab[i]-C[c*3])**2+(lab[i+1]-C[c*3+1])**2+(lab[i+2]-C[c*3+2])**2;if(d<bd){bd=d;b=c}}const ww=w[j];acc[b*4]+=lab[i]*ww;acc[b*4+1]+=lab[i+1]*ww;acc[b*4+2]+=lab[i+2]*ww;acc[b*4+3]+=ww}
     for(let c=0;c<k;c++)if(acc[c*4+3]){C[c*3]=acc[c*4]/acc[c*4+3];C[c*3+1]=acc[c*4+1]/acc[c*4+3];C[c*3+2]=acc[c*4+2]/acc[c*4+3]}
     if(it===13)for(let c=0;c<k;c++)sz[c]=acc[c*4+3];}
   return{C,k,sz};
 }
+function boxBlur(src,cols,rows,r){let a=Float32Array.from(src),b=new Float32Array(a.length);
+  for(let pass=0;pass<3;pass++){
+    for(let y=0;y<rows;y++){let s=0,c=0;for(let x=-r;x<=r;x++)if(x>=0&&x<cols){s+=a[y*cols+x];c++}
+      for(let x=0;x<cols;x++){b[y*cols+x]=s/c;const o=x-r,i2=x+r+1;if(o>=0){s-=a[y*cols+o];c--}if(i2<cols){s+=a[y*cols+i2];c++}}}
+    for(let x=0;x<cols;x++){let s=0,c=0;for(let y=-r;y<=r;y++)if(y>=0&&y<rows){s+=b[y*cols+x];c++}
+      for(let y=0;y<rows;y++){a[y*cols+x]=s/c;const o=y-r,i2=y+r+1;if(o>=0){s-=b[o*cols+x];c--}if(i2<rows){s+=b[i2*cols+x];c++}}}}
+  return a}
 function process(){
-  const cols=S.cols,rows=S.rows,n=cols*rows,px=sampleCrop(cols,rows),lab=new Float32Array(n*3);
+  const cols=S.cols,rows=S.rows,n=cols*rows,px=sampleCrop(cols,rows),lab=new Float32Array(n*3),simp=S.simp;
   for(let i=0;i<n;i++){const l=rgb2lab(px[i*4],px[i*4+1],px[i*4+2]);lab[i*3]=l[0];lab[i*3+1]=l[1];lab[i*3+2]=l[2]}
-  const{C,k,sz}=kmeans(lab,n,S.k);let pal=[];
-  const order=[...Array(k).keys()].sort((a,b)=>sz[b]-sz[a]);
+  const t=simp?S.str:0,LW=1-0.5*t;let W=null;
+  if(simp){
+    /* even out soft shadows and uneven lighting */
+    const L=new Float32Array(n);let mean=0;for(let i=0;i<n;i++){L[i]=lab[i*3];mean+=L[i]}mean/=n;
+    const bl=boxBlur(L,cols,rows,Math.max(2,Math.round(Math.max(cols,rows)/5)));
+    for(let i=0;i<n;i++)lab[i*3]=Math.max(0,Math.min(100,L[i]-0.85*t*(bl[i]-mean)));
+    /* spend colors on detailed areas, not smooth background shading */
+    W=new Float32Array(n);
+    for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){const i=y*cols+x;let g=0;
+      for(const[dx,dy]of[[1,0],[0,1],[-1,0],[0,-1]]){const xx=x+dx,yy=y+dy;if(xx<0||yy<0||xx>=cols||yy>=rows)continue;const j=yy*cols+xx;
+        const d=Math.sqrt(((lab[i*3]-lab[j*3])*LW)**2+(lab[i*3+1]-lab[j*3+1])**2+(lab[i*3+2]-lab[j*3+2])**2);if(d>g)g=d}
+      const fl=1-0.85*t;W[i]=fl+(1-fl)*Math.min(1,g/14)}
+  }
+  const feat=new Float32Array(n*3);for(let i=0;i<n;i++){feat[i*3]=lab[i*3]*LW;feat[i*3+1]=lab[i*3+1];feat[i*3+2]=lab[i*3+2]}
+  const{C,k,sz}=kmeans(feat,n,S.k,W);
+  let order=[...Array(k).keys()].sort((a,b)=>sz[b]-sz[a]);
+  if(simp){const kept=[];for(const c of order){if(!kept.some(o=>Math.sqrt((C[c*3]-C[o*3])**2+(C[c*3+1]-C[o*3+1])**2+(C[c*3+2]-C[o*3+2])**2)<6*t))kept.push(c)}order=kept}
+  let pal=[];
   if(S.mode==="dmc"){const used=new Set();
-    for(const c of order){let best=-1,bd=1e12;for(let j=0;j<DMC.length;j++){if(used.has(j))continue;const L=DMC[j].lab;const d=(L[0]-C[c*3])**2+(L[1]-C[c*3+1])**2+(L[2]-C[c*3+2])**2;if(d<bd){bd=d;best=j}}
+    for(const c of order){const cl=[C[c*3]/LW,C[c*3+1],C[c*3+2]];let best=-1,bd=1e12;
+      for(let j=0;j<DMC.length;j++){if(used.has(j))continue;const L=DMC[j].lab;const d=(L[0]-cl[0])**2+(L[1]-cl[1])**2+(L[2]-cl[2])**2;if(d<bd){bd=d;best=j}}
+      if(simp&&pal.some(p=>p.code===DMC[best].code))continue;
       used.add(best);pal.push({lab:DMC[best].lab,rgb:DMC[best].rgb,code:DMC[best].code})}}
-  else for(const c of order){const l=[C[c*3],C[c*3+1],C[c*3+2]];const rgb=lab2rgb(...l);pal.push({lab:l,rgb,code:rgb2hex(rgb)})}
+  else for(const c of order){const l=[C[c*3]/LW,C[c*3+1],C[c*3+2]];const rgb=lab2rgb(...l);pal.push({lab:l,rgb,code:rgb2hex(rgb)})}
   let idx=new Uint16Array(n);const P=pal.length;
-  for(let i=0;i<n;i++){let b=0,bd=1e12;for(let p=0;p<P;p++){const L=pal[p].lab;const d=(lab[i*3]-L[0])**2+(lab[i*3+1]-L[1])**2+(lab[i*3+2]-L[2])**2;if(d<bd){bd=d;b=p}}idx[i]=b}
-  if(S.clean){const out=idx.slice(),cnt=new Uint16Array(P);
+  for(let i=0;i<n;i++){let b=0,bd=1e12;for(let p=0;p<P;p++){const L=pal[p].lab;const d=((lab[i*3]-L[0])*LW)**2+(lab[i*3+1]-L[1])**2+(lab[i*3+2]-L[2])**2;if(d<bd){bd=d;b=p}}idx[i]=b}
+  if(S.clean){const passes=t>0.5?2:1,lim=t>0.5?1:0,cnt=new Uint16Array(P);
+    for(let ps=0;ps<passes;ps++){const out=idx.slice();
     for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){const me=idx[y*cols+x];let same=0,nb=[];
       for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){if(!dx&&!dy)continue;const xx=x+dx,yy=y+dy;if(xx<0||yy<0||xx>=cols||yy>=rows)continue;const v=idx[yy*cols+xx];if(v===me)same++;nb.push(v)}
-      if(!same&&nb.length){let best=me,bc=0;nb.forEach(v=>{cnt[v]++;if(cnt[v]>bc){bc=cnt[v];best=v}});nb.forEach(v=>cnt[v]=0);out[y*cols+x]=best}}
-    idx=out}
+      if(same<=lim&&nb.length){let best=me,bc=0;nb.forEach(v=>{cnt[v]++;if(cnt[v]>bc){bc=cnt[v];best=v}});nb.forEach(v=>cnt[v]=0);out[y*cols+x]=best}}
+    idx=out}}
   const counts=new Array(P).fill(0);idx.forEach(v=>counts[v]++);
   const keep=[...Array(P).keys()].filter(p=>counts[p]).sort((a,b)=>counts[b]-counts[a]),remap=new Map(keep.map((p,i)=>[p,i]));
   const palette=keep.map((p,i)=>({...pal[p],count:counts[p],sym:SYMS[i]}));
   for(let i=0;i<n;i++)idx[i]=remap.get(idx[i]);
   S.res={cols,rows,idx,palette};
   renderStrip();renderPreview();renderSheet();
-  $("status").textContent=`${cols} × ${rows} drills, ${palette.length} colors`;schedulePrint();
+  $("status").textContent=`${cols} × ${rows} drills, ${palette.length} colors${simp&&palette.length<S.k?" (similar shades merged)":""}`;schedulePrint();
 }
 
 /* ---------- rendering ---------- */
